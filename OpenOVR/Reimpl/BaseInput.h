@@ -400,6 +400,7 @@ public: // INTERNAL FUNCTIONS
 	 * is invalid.
 	 */
 	bool GetLegacyControllerState(vr::TrackedDeviceIndex_t controllerDeviceIndex, vr::VRControllerState_t* controllerState);
+	bool GetLegacyControllerStateImpl(vr::TrackedDeviceIndex_t controllerDeviceIndex, vr::VRControllerState_t* controllerState);
 
 	void TriggerLegacyHapticPulse(vr::TrackedDeviceIndex_t controllerDeviceIndex, uint64_t durationNanos);
 

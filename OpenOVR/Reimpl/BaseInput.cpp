@@ -71,6 +71,34 @@ using namespace vr;
 // DIAG (showinventory investigation): verbose, change-only logging of the input path for a few watched actions.
 // Every line starts with "DIAG " so it can be grepped out of opencomposite.log.
 // ---------------------------------------------------------------------------------------------------------------------
+static bool diagIsLeftXAction(const std::string& fullName)
+{
+	std::string n = fullName;
+	std::transform(n.begin(), n.end(), n.begin(), [](unsigned char c) { return (char)std::tolower(c); });
+	static const char* const names[] = {
+		"/actions/interact/in/healthpen",
+		"/actions/interact/in/togglelasersight",
+		"/actions/interact/in/armgrenade",
+		"/actions/interact/in/armxengrenade",
+		"/actions/interact/in/squeezexengrenade",
+	};
+	for (const char* x : names)
+		if (n == x)
+			return true;
+	return false;
+}
+
+// DIAG: log the first call of each kind for each action, so every action the game reads is visible.
+static void diagNoteCall(const char* kind, const std::string& fullName)
+{
+	static std::set<std::string> seen;
+	std::string key = std::string(kind) + " " + fullName;
+	if (seen.insert(key).second) {
+		OOVR_LOGF("DIAG firstcall %s%s", key.c_str(),
+		    oovr_global_configuration.DiagSuppressLeftX() ? " (diagSuppressLeftX=1)" : "");
+	}
+}
+
 static bool diagWatched(const std::string& fullName)
 {
 	std::string n = fullName;
@@ -1868,6 +1896,25 @@ EVRInputError BaseInput::GetDigitalActionData(VRActionHandle_t action, InputDigi
 		pActionData->fUpdateTime = -std::chrono::duration<float>(now - edge.changeTime).count();
 	}
 
+	diagNoteCall("digital", act->fullName);
+	if (oovr_global_configuration.DiagSuppressLeftX() && diagIsLeftXAction(act->fullName)) {
+		pActionData->bState = false;
+		pActionData->bChanged = false;
+	}
+
+	// DIAG ANY: every other digital action, logged when bActive/bState changes (per action and restrict).
+	if (!diagWatched(act->fullName)) {
+		static std::map<std::pair<Action*, VRInputValueHandle_t>, std::string> anyLast;
+		char sig[256];
+		snprintf(sig, sizeof(sig), "restrict=%s bActive=%d bState=%d origin=%s", DIAG_IVH_NAME(ulRestrictToDevice).c_str(),
+		    pActionData->bActive ? 1 : 0, pActionData->bState ? 1 : 0, DIAG_IVH_NAME(pActionData->activeOrigin).c_str());
+		std::string& last = anyLast[std::make_pair(act, ulRestrictToDevice)];
+		if (last != sig) {
+			OOVR_LOGF("DIAG anydigital %s serial=%llu %s", act->fullName.c_str(), (unsigned long long)syncSerial, sig);
+			last = sig;
+		}
+	}
+
 	// DIAG 3: exactly what the game gets back for the watched actions, logged whenever any of it changes
 	// (per action and per ulRestrictToDevice value), plus how many identical calls happened in between.
 	if (diagWatched(act->fullName)) {
@@ -2070,6 +2117,28 @@ EVRInputError BaseInput::GetAnalogActionData(VRActionHandle_t action, InputAnalo
 		pActionData->bActive = false;
 	}
 
+	diagNoteCall("analog", act->fullName);
+	if (oovr_global_configuration.DiagSuppressLeftX() && diagIsLeftXAction(act->fullName)) {
+		pActionData->x = pActionData->y = pActionData->z = 0;
+		pActionData->deltaX = pActionData->deltaY = pActionData->deltaZ = 0;
+	}
+
+	// DIAG ANY: every other analogue action, logged when its value crosses 0.3 (bucketed, per action and restrict).
+	if (!diagWatched(act->fullName)) {
+		static std::map<std::pair<Action*, VRInputValueHandle_t>, std::string> anyLast;
+		auto bucket = [](float v) { return v > 0.3f ? 1 : (v < -0.3f ? -1 : 0); };
+		char sig[256];
+		snprintf(sig, sizeof(sig), "restrict=%s active=%d x=%d y=%d origin=%s", DIAG_IVH_NAME(ulRestrictToDevice).c_str(),
+		    pActionData->bActive ? 1 : 0, bucket(pActionData->x), bucket(pActionData->y),
+		    DIAG_IVH_NAME(pActionData->activeOrigin).c_str());
+		std::string& last = anyLast[std::make_pair(act, ulRestrictToDevice)];
+		if (last != sig) {
+			OOVR_LOGF("DIAG anyanalog %s serial=%llu %s (raw x=%.2f y=%.2f)", act->fullName.c_str(),
+			    (unsigned long long)syncSerial, sig, pActionData->x, pActionData->y);
+			last = sig;
+		}
+	}
+
 	// X-button investigation: record the analogue value Alyx actually receives for ContinuousTurn.
 	if (diagWatched(act->fullName)) {
 		struct DiagAnalogState {
@@ -2100,6 +2169,7 @@ EVRInputError BaseInput::GetPoseActionData(VRActionHandle_t action, ETrackingUni
     InputPoseActionData_t* pActionData, uint32_t unActionDataSize, VRInputValueHandle_t ulRestrictToDevice)
 {
 	GET_ACTION_FROM_HANDLE(act, action);
+	diagNoteCall("pose", act->fullName);
 
 	ZeroMemory(pActionData, unActionDataSize);
 	OOVR_FALSE_ABORT(unActionDataSize == sizeof(*pActionData));
@@ -2380,6 +2450,7 @@ EVRInputError BaseInput::GetSkeletalBoneData(VRActionHandle_t actionHandle, EVRS
 {
 	ZeroMemory(pTransformArray, sizeof(VRBoneTransform_t) * unTransformArrayCount);
 	GET_ACTION_FROM_HANDLE(action, actionHandle);
+	diagNoteCall("skeletalbones", action->fullName);
 
 	// FIXME remove
 	// Hand labs is in parent transform space, and usually 'with controller' motion range
@@ -2983,6 +3054,33 @@ VRInputValueHandle_t BaseInput::activeOriginFromSubaction(Action* action, const 
 }
 
 bool BaseInput::GetLegacyControllerState(vr::TrackedDeviceIndex_t controllerDeviceIndex, vr::VRControllerState_t* state)
+{
+	bool result = GetLegacyControllerStateImpl(controllerDeviceIndex, state);
+
+	int diagHand = DeviceIndexToHandId(controllerDeviceIndex);
+	if (diagHand == 0 && oovr_global_configuration.DiagSuppressLeftX()) {
+		state->ulButtonPressed &= ~((uint64_t)1 << vr::k_EButton_A);
+		state->ulButtonTouched &= ~((uint64_t)1 << vr::k_EButton_A);
+	}
+
+	// DIAG: does the game read legacy controller state at all, and what does it see?
+	static std::map<vr::TrackedDeviceIndex_t, std::pair<std::string, uint64_t>> legacyLast;
+	auto& ll = legacyLast[controllerDeviceIndex];
+	ll.second++;
+	auto bucket = [](float v) { return v > 0.3f ? 1 : (v < -0.3f ? -1 : 0); };
+	char sig[160];
+	snprintf(sig, sizeof(sig), "hand=%d pressed=0x%llx touched=0x%llx stick=%d,%d", diagHand,
+	    (unsigned long long)state->ulButtonPressed, (unsigned long long)state->ulButtonTouched,
+	    bucket(state->rAxis[0].x), bucket(state->rAxis[0].y));
+	if (ll.first != sig) {
+		OOVR_LOGF("DIAG legacy device=%u calls=%llu %s", controllerDeviceIndex, (unsigned long long)ll.second, sig);
+		ll.first = sig;
+		ll.second = 0;
+	}
+	return result;
+}
+
+bool BaseInput::GetLegacyControllerStateImpl(vr::TrackedDeviceIndex_t controllerDeviceIndex, vr::VRControllerState_t* state)
 {
 	*state = {};
 

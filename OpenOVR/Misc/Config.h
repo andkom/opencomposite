@@ -18,6 +18,7 @@ public:
 	inline bool InitUsingVulkan() const { return initUsingVulkan; }
 	float HiddenMeshVerticalScale() const { return hiddenMeshVerticalScale; }
 	inline bool LogAllOpenVRCalls() const { return logAllOpenVRCalls; }
+	inline bool DiagSuppressLeftX() const { return diagSuppressLeftX; }
 	inline bool EnforceActionSetActivity() const { return enforceActionSetActivity; }
 
 private:
@@ -42,6 +43,9 @@ private:
 	// Report actions whose action set was not activated in the last UpdateActionState as inactive, like SteamVR does.
 	// Needed for OpenXR runtimes that report every bound action as active regardless of xrSyncActions (MoltenVR 1.2.0).
 	bool enforceActionSetActivity = false;
+	// DIAG (X-button investigation): hide the left X button from the game on every OpenComposite path:
+	// the five /actions/interact actions bound to it and k_EButton_A of the left legacy controller state.
+	bool diagSuppressLeftX = false;
 };
 
 extern Config oovr_global_configuration;
