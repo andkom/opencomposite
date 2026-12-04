@@ -1724,6 +1724,7 @@ EVRInputError BaseInput::GetDigitalActionData(VRActionHandle_t action, InputDigi
 	getInfo.action = act->xr;
 	bool diagRuntimeChanged = false;
 	bool diagHasBoundSource = false;
+	bool diagSyntheticBinding = false;
 
 	// Unfortunately to implement activeOrigin we have to loop through and query each action state
 	for (size_t i = 0; i < allSubactionPaths.size(); i++) {
@@ -1753,8 +1754,16 @@ EVRInputError BaseInput::GetDigitalActionData(VRActionHandle_t action, InputDigi
 		const bool hasBoundSource = origin && origin->path.size() > subactionNameLength &&
 		    origin->path.compare(0, subactionNameLength, subactionName) == 0 && origin->path[subactionNameLength] == '/';
 		diagHasBoundSource |= hasBoundSource;
-		// Virtual d-pad/double-click actions have no XrAction and must retain their existing fallback.
-		if (act->xr != XR_NULL_HANDLE && !hasBoundSource)
+
+		// D-pad, double-click, and forced inputs are synthesized from other actions for the active
+		// interaction profile, so they do not necessarily appear in this action's bound sources.
+		const auto& perProfileData = act->perProfileData.contains(handInteractionProfiles[i]) ?
+		    act->perProfileData[handInteractionProfiles[i]] : Action::defaultActionData;
+		const bool syntheticBinding = !perProfileData.dpadBindings.empty() || !perProfileData.dclickBindings.empty() ||
+		    std::find(perProfileData.forcedSubactionPaths.begin(), perProfileData.forcedSubactionPaths.end(), subactionPath) !=
+		        perProfileData.forcedSubactionPaths.end();
+		diagSyntheticBinding |= syntheticBinding;
+		if (act->xr != XR_NULL_HANDLE && !hasBoundSource && !syntheticBinding)
 			continue;
 
 		// If the subaction isn't set, or it was set but not active, or it was set
@@ -1826,9 +1835,10 @@ EVRInputError BaseInput::GetDigitalActionData(VRActionHandle_t action, InputDigi
 		const int updateAgeSeconds = pActionData->bActive ? static_cast<int>(-pActionData->fUpdateTime) : -1;
 		char sig[640];
 		snprintf(sig, sizeof(sig),
-		    "restrict=%s bActive=%d bState=%d bChanged=%d runtimeChanged=%d boundSource=%d ageSec=%d origin=%s profL=%s profR=%s%s",
+		    "restrict=%s bActive=%d bState=%d bChanged=%d runtimeChanged=%d boundSource=%d synthetic=%d ageSec=%d origin=%s profL=%s profR=%s%s",
 		    DIAG_IVH_NAME(ulRestrictToDevice).c_str(), pActionData->bActive ? 1 : 0, pActionData->bState ? 1 : 0,
-		    pActionData->bChanged ? 1 : 0, diagRuntimeChanged ? 1 : 0, diagHasBoundSource ? 1 : 0, updateAgeSeconds,
+		    pActionData->bChanged ? 1 : 0, diagRuntimeChanged ? 1 : 0, diagHasBoundSource ? 1 : 0,
+		    diagSyntheticBinding ? 1 : 0, updateAgeSeconds,
 		    DIAG_IVH_NAME(pActionData->activeOrigin).c_str(),
 		    handInteractionProfiles[0] ? handInteractionProfiles[0]->GetPath().c_str() : "<null>",
 		    handInteractionProfiles[1] ? handInteractionProfiles[1]->GetPath().c_str() : "<null>", raw.c_str());
