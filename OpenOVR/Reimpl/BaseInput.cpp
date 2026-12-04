@@ -80,6 +80,15 @@ static bool diagWatched(const std::string& fullName)
 		"adjustheight", // left stick click, also misbehaving (screen blinks, no crouch)
 		"/actions/weapon/in/fire", // works - reference
 		"togglemenu", // works - reference
+		// X-button investigation: expected context actions and the actions which can turn the player.
+		"healthpen",
+		"togglelasersight",
+		"armgrenade",
+		"armxengrenade",
+		"squeezexengrenade",
+		"turnleft",
+		"turnright",
+		"continuousturn",
 	};
 	for (const char* w : watched)
 		if (n.find(w) != std::string::npos)
@@ -1454,6 +1463,67 @@ EVRInputError BaseInput::UpdateActionState(VR_ARRAY_COUNT(unSetCount) VRActiveAc
 			OOVR_LOGF("DIAG RAW serial=%llu %s", (unsigned long long)syncSerial, line);
 			lastRaw = line;
 		}
+
+		// X-button investigation. Keep the hardware button, intended context actions, synthetic
+		// snap-turn actions, and analogue continuous-turn action in the same sync snapshot. This
+		// distinguishes a bad runtime value from d-pad synthesis or a bad value returned to Alyx.
+		auto rawVector2 = [&](const char* name, int hand) -> std::string {
+			Action* a = actions.LookupItem(std::string(name));
+			if (!a || a->xr == XR_NULL_HANDLE)
+				return "n/a";
+			XrActionStateGetInfo gi = { XR_TYPE_ACTION_STATE_GET_INFO };
+			gi.action = a->xr;
+			gi.subactionPath = allSubactionPaths.at(hand);
+			XrActionStateVector2f s = { XR_TYPE_ACTION_STATE_VECTOR2F };
+			XrResult r = xrGetActionStateVector2f(xr_session.get(), &gi, &s);
+			if (XR_FAILED(r))
+				return "err" + std::to_string((int)r);
+			char buf[48];
+			snprintf(buf, sizeof(buf), "%.2f,%.2f%s", s.currentState.x, s.currentState.y, s.isActive ? "" : "(inactive)");
+			return buf;
+		};
+		auto rawLegacyFloat = [&](XrAction a) -> std::string {
+			if (a == XR_NULL_HANDLE)
+				return "n/a";
+			XrActionStateGetInfo gi = { XR_TYPE_ACTION_STATE_GET_INFO };
+			gi.action = a;
+			XrActionStateFloat s = { XR_TYPE_ACTION_STATE_FLOAT };
+			XrResult r = xrGetActionStateFloat(xr_session.get(), &gi, &s);
+			if (XR_FAILED(r))
+				return "err" + std::to_string((int)r);
+			char buf[32];
+			snprintf(buf, sizeof(buf), "%.2f%s", s.currentState, s.isActive ? "" : "(inactive)");
+			return buf;
+		};
+
+		char xActions[1024];
+		snprintf(xActions, sizeof(xActions),
+		    "physicalX=%d physicalA=%d | healthpen L=%s R=%s | togglelaser L=%s R=%s | armgrenade L=%s R=%s | armxen L=%s R=%s | squeezexen L=%s R=%s",
+		    rawBool(legacyControllers[0].btnA), rawBool(legacyControllers[1].btnA),
+		    rawFloat("/actions/interact/in/healthpen", 0).c_str(), rawFloat("/actions/interact/in/healthpen", 1).c_str(),
+		    rawFloat("/actions/interact/in/togglelasersight", 0).c_str(), rawFloat("/actions/interact/in/togglelasersight", 1).c_str(),
+		    rawFloat("/actions/interact/in/armgrenade", 0).c_str(), rawFloat("/actions/interact/in/armgrenade", 1).c_str(),
+		    rawFloat("/actions/interact/in/armxengrenade", 0).c_str(), rawFloat("/actions/interact/in/armxengrenade", 1).c_str(),
+		    rawFloat("/actions/interact/in/squeezexengrenade", 0).c_str(), rawFloat("/actions/interact/in/squeezexengrenade", 1).c_str());
+		static std::string lastXActions;
+		if (lastXActions != xActions) {
+			OOVR_LOGF("DIAG XRAW serial=%llu %s", (unsigned long long)syncSerial, xActions);
+			lastXActions = xActions;
+		}
+
+		char xTurn[768];
+		snprintf(xTurn, sizeof(xTurn),
+		    "physicalX=%d | turnleft L=%s R=%s | turnright L=%s R=%s | continuousturn L=%s R=%s | stickX L=%s R=%s",
+		    rawBool(legacyControllers[0].btnA),
+		    rawFloat("/actions/move/in/turnleft", 0).c_str(), rawFloat("/actions/move/in/turnleft", 1).c_str(),
+		    rawFloat("/actions/move/in/turnright", 0).c_str(), rawFloat("/actions/move/in/turnright", 1).c_str(),
+		    rawVector2("/actions/move/in/continuousturn", 0).c_str(), rawVector2("/actions/move/in/continuousturn", 1).c_str(),
+		    rawLegacyFloat(legacyControllers[0].stickX).c_str(), rawLegacyFloat(legacyControllers[1].stickX).c_str());
+		static std::string lastXTurn;
+		if (lastXTurn != xTurn) {
+			OOVR_LOGF("DIAG XTURN serial=%llu %s", (unsigned long long)syncSerial, xTurn);
+			lastXTurn = xTurn;
+		}
 	}
 
 	return VRInputError_None;
@@ -1998,6 +2068,29 @@ EVRInputError BaseInput::GetAnalogActionData(VRActionHandle_t action, InputAnalo
 
 	if (!foundValidInput) {
 		pActionData->bActive = false;
+	}
+
+	// X-button investigation: record the analogue value Alyx actually receives for ContinuousTurn.
+	if (diagWatched(act->fullName)) {
+		struct DiagAnalogState {
+			std::string sig;
+			uint64_t calls = 0;
+		};
+		static std::map<std::pair<Action*, VRInputValueHandle_t>, DiagAnalogState> diagAnalogLast;
+		DiagAnalogState& ds = diagAnalogLast[std::make_pair(act, ulRestrictToDevice)];
+		ds.calls++;
+		char sig[384];
+		snprintf(sig, sizeof(sig), "restrict=%s active=%d x=%.3f y=%.3f z=%.3f delta=%.3f,%.3f,%.3f origin=%s",
+		    DIAG_IVH_NAME(ulRestrictToDevice).c_str(), pActionData->bActive ? 1 : 0,
+		    pActionData->x, pActionData->y, pActionData->z,
+		    pActionData->deltaX, pActionData->deltaY, pActionData->deltaZ,
+		    DIAG_IVH_NAME(pActionData->activeOrigin).c_str());
+		if (ds.sig != sig) {
+			OOVR_LOGF("DIAG analog %s serial=%llu calls=%llu %s", act->fullName.c_str(),
+			    (unsigned long long)syncSerial, (unsigned long long)ds.calls, sig);
+			ds.sig = sig;
+			ds.calls = 0;
+		}
 	}
 
 	return VRInputError_None;
