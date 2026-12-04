@@ -4,6 +4,7 @@
 // FIXME don't do that, it's ugly and slows down the build when modifying headers
 
 #include "Drivers/Backend.h"
+#include <chrono>
 #include <numbers>
 #include <span>
 #include <string>
@@ -661,6 +662,18 @@ private:
 			float x = 0;
 			float y = 0;
 		} deltaState;
+
+		// Digital actions only: edge tracking for bChanged, kept separately for every ulRestrictToDevice
+		// value the application queries with. Sharing one previous state between e.g. /user/hand/left and
+		// /user/hand/right made bChanged flip on every sync whose first query came from the other hand.
+		struct DigitalEdge {
+			bool previous = false;
+			bool changed = false;
+			uint64_t serial = 0;
+			// When bState last changed (or the first query, if it never did), for fUpdateTime.
+			std::chrono::steady_clock::time_point changeTime{};
+		};
+		std::unordered_map<vr::VRInputValueHandle_t, DigitalEdge> digitalEdges;
 
 		// If this is a pose action, we calculate it from the legacy pose inputs rather than giving it
 		// it's own OpenXR action, since it may need some special transforms to make it line up properly.
