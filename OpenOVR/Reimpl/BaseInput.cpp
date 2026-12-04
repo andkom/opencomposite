@@ -30,6 +30,7 @@
 #include <utility>
 
 #include "Misc/xrmoreutils.h"
+#include "Misc/Config.h"
 
 // Use RenderModels for the pose offsets, which are the same as component positions
 #include "BaseRenderModels.h"
@@ -1342,6 +1343,7 @@ EVRInputError BaseInput::UpdateActionState(VR_ARRAY_COUNT(unSetCount) VRActiveAc
 	}
 
 	std::vector<XrActiveActionSet> aas(unSetCount + 1);
+	lastActiveSets.clear();
 
 	for (uint32_t i = 0; i < unSetCount; i++) {
 		VRActiveActionSet_t& set = pSets[i];
@@ -1355,6 +1357,15 @@ EVRInputError BaseInput::UpdateActionState(VR_ARRAY_COUNT(unSetCount) VRActiveAc
 				LegacyControllerActions& ctrl = legacyControllers[dev->GetHand()];
 				aas[i].subactionPath = ctrl.handPathXr;
 			}
+		}
+
+		lastActiveSets.emplace_back(as, aas[i].subactionPath);
+
+		// A secondary action set is active together with its primary one (and the same device restriction)
+		if (set.ulSecondaryActionSet != vr::k_ulInvalidActionSetHandle) {
+			ActionSet* sec = cast_ASH(set.ulSecondaryActionSet);
+			if (sec)
+				lastActiveSets.emplace_back(sec, aas[i].subactionPath);
 		}
 	}
 
@@ -1446,6 +1457,20 @@ EVRInputError BaseInput::UpdateActionState(VR_ARRAY_COUNT(unSetCount) VRActiveAc
 	}
 
 	return VRInputError_None;
+}
+
+bool BaseInput::isSetActiveFor(const ActionSet* set, XrPath subactionPath) const
+{
+	if (!oovr_global_configuration.EnforceActionSetActivity())
+		return true;
+
+	for (const auto& [activeSet, restrictedTo] : lastActiveSets) {
+		if (activeSet != set)
+			continue;
+		if (restrictedTo == XR_NULL_PATH || restrictedTo == subactionPath)
+			return true;
+	}
+	return false;
 }
 
 void BaseInput::InternalUpdate()
@@ -1705,6 +1730,10 @@ EVRInputError BaseInput::GetDigitalActionData(VRActionHandle_t action, InputDigi
 		if (!checkRestrictToDevice(ulRestrictToDevice, subactionPath))
 			continue;
 
+		// enforceActionSetActivity: the set isn't active for this hand, so SteamVR would report bActive=false
+		if (!isSetActiveFor(act->set, subactionPath))
+			continue;
+
 		getInfo.subactionPath = subactionPath;
 		XrActionStateBoolean state = { XR_TYPE_ACTION_STATE_BOOLEAN };
 		OOVR_FAILED_XR_ABORT(getBooleanOrDpadData(handInteractionProfiles[i], *act, &getInfo, &state));
@@ -1802,6 +1831,10 @@ EVRInputError BaseInput::GetAnalogActionData(VRActionHandle_t action, InputAnalo
 	for (size_t i = 0; i < allSubactionPaths.size(); i++) {
 		XrPath subactionPath = allSubactionPaths[i];
 		if (!checkRestrictToDevice(ulRestrictToDevice, subactionPath))
+			continue;
+
+		// enforceActionSetActivity: see GetDigitalActionData
+		if (!isSetActiveFor(act->set, subactionPath))
 			continue;
 
 		getInfo.subactionPath = subactionPath;

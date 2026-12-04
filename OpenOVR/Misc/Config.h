@@ -18,6 +18,7 @@ public:
 	inline bool InitUsingVulkan() const { return initUsingVulkan; }
 	float HiddenMeshVerticalScale() const { return hiddenMeshVerticalScale; }
 	inline bool LogAllOpenVRCalls() const { return logAllOpenVRCalls; }
+	inline bool EnforceActionSetActivity() const { return enforceActionSetActivity; }
 
 private:
 	static int ini_handler(
@@ -38,6 +39,9 @@ private:
 	bool initUsingVulkan = false;
 	float hiddenMeshVerticalScale = 1.0f;
 	bool logAllOpenVRCalls = false;
+	// Report actions whose action set was not activated in the last UpdateActionState as inactive, like SteamVR does.
+	// Needed for OpenXR runtimes that report every bound action as active regardless of xrSyncActions (MoltenVR 1.2.0).
+	bool enforceActionSetActivity = false;
 };
 
 extern Config oovr_global_configuration;

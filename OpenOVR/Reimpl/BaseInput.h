@@ -774,6 +774,11 @@ private:
 	// See GetSyncSerial
 	uint64_t syncSerial = 0;
 
+	// The action sets (and the hand each one is restricted to, or XR_NULL_PATH for both) passed to the last
+	// UpdateActionState call. Used by the enforceActionSetActivity option.
+	std::vector<std::pair<const ActionSet*, XrPath>> lastActiveSets;
+	bool isSetActiveFor(const ActionSet* set, XrPath subactionPath) const;
+
 	// For some reason, the behavior is different for digital input actions
 	uint64_t syncSerialDigital = 0;
 
