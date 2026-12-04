@@ -66,6 +66,28 @@ using namespace vr;
 		}                                                            \
 	} while (0)
 
+// ---------------------------------------------------------------------------------------------------------------------
+// DIAG (showinventory investigation): verbose, change-only logging of the input path for a few watched actions.
+// Every line starts with "DIAG " so it can be grepped out of opencomposite.log.
+// ---------------------------------------------------------------------------------------------------------------------
+static bool diagWatched(const std::string& fullName)
+{
+	std::string n = fullName;
+	std::transform(n.begin(), n.end(), n.begin(), [](unsigned char c) { return (char)std::tolower(c); });
+	static const char* const watched[] = {
+		"showinventory", // the broken one (weapon/multitool selector)
+		"adjustheight", // left stick click, also misbehaving (screen blinks, no crouch)
+		"/actions/weapon/in/fire", // works - reference
+		"togglemenu", // works - reference
+	};
+	for (const char* w : watched)
+		if (n.find(w) != std::string::npos)
+			return true;
+	return false;
+}
+
+#define DIAG_IVH_NAME(h) ((h) == vr::k_ulInvalidInputValueHandle ? std::string("none") : cast_IVH(h)->path)
+
 // This is a duplicate from BaseClientCore.cpp
 static bool ReadJson(const std::wstring& path, Json::Value& result)
 {
@@ -1245,12 +1267,17 @@ void BaseInput::CreateLegacyActions()
 EVRInputError BaseInput::GetActionSetHandle(const char* pchActionSetName, VRActionSetHandle_t* pHandle)
 {
 	*pHandle = actionSets.LookupHandle(pchActionSetName);
+	OOVR_LOGF("DIAG GetActionSetHandle '%s' -> 0x%llx (%s)", pchActionSetName, (unsigned long long)*pHandle,
+	    cast_ASH(*pHandle) ? "known" : "UNKNOWN/dummy");
 	return vr::VRInputError_None;
 }
 
 EVRInputError BaseInput::GetActionHandle(const char* pchActionName, VRActionHandle_t* pHandle)
 {
 	*pHandle = actions.LookupHandle(pchActionName);
+	Action* diagAct = cast_AH(*pHandle);
+	OOVR_LOGF("DIAG GetActionHandle '%s' -> 0x%llx (%s, xr=%p)", pchActionName, (unsigned long long)*pHandle,
+	    diagAct ? "known" : "UNKNOWN/dummy", diagAct ? (void*)diagAct->xr : nullptr);
 	return vr::VRInputError_None;
 }
 
@@ -1346,6 +1373,75 @@ EVRInputError BaseInput::UpdateActionState(VR_ARRAY_COUNT(unSetCount) VRActiveAc
 		if (handInteractionProfiles[i] != newProfile) {
 			OOVR_LOGF("Hand %s switching to profile %s", allSubactionPathNames[i].c_str(), newProfile == nullptr ? "<null>" : newProfile->GetPath().c_str());
 			handInteractionProfiles[i] = newProfile;
+		}
+	}
+
+	// DIAG 1: which action sets does the game activate, restricted to which device, with which priority?
+	{
+		static std::string lastSig;
+		static uint64_t callsSinceChange = 0;
+		callsSinceChange++;
+		std::string sig;
+		for (uint32_t i = 0; i < unSetCount; i++) {
+			const VRActiveActionSet_t& set = pSets[i];
+			ActionSet* as = cast_ASH(set.ulActionSet);
+			sig += " [";
+			sig += as ? as->fullName : std::string("?");
+			sig += " restrict=" + DIAG_IVH_NAME(set.ulRestrictedToDevice);
+			if (set.ulSecondaryActionSet != vr::k_ulInvalidActionSetHandle) {
+				ActionSet* sec = cast_ASH(set.ulSecondaryActionSet);
+				sig += " secondary=" + (sec ? sec->fullName : std::string("?"));
+			}
+			sig += " prio=" + std::to_string(set.nPriority) + "]";
+		}
+		if (sig != lastSig) {
+			OOVR_LOGF("DIAG UpdateActionState serial=%llu sets=%u (previous set list was used for %llu calls):%s",
+			    (unsigned long long)syncSerial, unSetCount, (unsigned long long)callsSinceChange, sig.c_str());
+			lastSig = sig;
+			callsSinceChange = 0;
+		}
+	}
+
+	// DIAG 2: raw runtime values right after xrSyncActions, whether or not the game polls the action.
+	// legacy-*-thumbstick-btn is OpenComposite's own boolean action on the same physical stick click
+	// (/user/hand/*/input/thumbstick/click on Touch), so it is a reference channel for the hardware.
+	{
+		auto rawBool = [&](XrAction a) -> int {
+			if (a == XR_NULL_HANDLE)
+				return -1;
+			XrActionStateGetInfo gi = { XR_TYPE_ACTION_STATE_GET_INFO };
+			gi.action = a;
+			XrActionStateBoolean s = { XR_TYPE_ACTION_STATE_BOOLEAN };
+			if (XR_FAILED(xrGetActionStateBoolean(xr_session.get(), &gi, &s)))
+				return -2;
+			return s.isActive ? (s.currentState ? 1 : 0) : -3;
+		};
+		auto rawFloat = [&](const char* name, int hand) -> std::string {
+			Action* a = actions.LookupItem(std::string(name));
+			if (!a || a->xr == XR_NULL_HANDLE)
+				return "n/a";
+			XrActionStateGetInfo gi = { XR_TYPE_ACTION_STATE_GET_INFO };
+			gi.action = a->xr;
+			gi.subactionPath = allSubactionPaths.at(hand);
+			XrActionStateFloat s = { XR_TYPE_ACTION_STATE_FLOAT };
+			XrResult r = xrGetActionStateFloat(xr_session.get(), &gi, &s);
+			if (XR_FAILED(r))
+				return "err" + std::to_string((int)r);
+			char buf[32];
+			snprintf(buf, sizeof(buf), "%.2f%s", s.currentState, s.isActive ? "" : "(inactive)");
+			return buf;
+		};
+		char line[512];
+		snprintf(line, sizeof(line),
+		    "legacyStickClick L=%d R=%d | showinventory L=%s R=%s | adjustheight L=%s R=%s | fire L=%s R=%s",
+		    rawBool(legacyControllers[0].stickBtn), rawBool(legacyControllers[1].stickBtn),
+		    rawFloat("/actions/weapon/in/showinventory", 0).c_str(), rawFloat("/actions/weapon/in/showinventory", 1).c_str(),
+		    rawFloat("/actions/move/in/adjustheight", 0).c_str(), rawFloat("/actions/move/in/adjustheight", 1).c_str(),
+		    rawFloat("/actions/weapon/in/fire", 0).c_str(), rawFloat("/actions/weapon/in/fire", 1).c_str());
+		static std::string lastRaw;
+		if (lastRaw != line) {
+			OOVR_LOGF("DIAG RAW serial=%llu %s", (unsigned long long)syncSerial, line);
+			lastRaw = line;
 		}
 	}
 
@@ -1588,6 +1684,12 @@ XrResult BaseInput::getBooleanOrDpadData(const InteractionProfile* profile, Acti
 EVRInputError BaseInput::GetDigitalActionData(VRActionHandle_t action, InputDigitalActionData_t* pActionData, uint32_t unActionDataSize,
     VRInputValueHandle_t ulRestrictToDevice)
 {
+	if (!cast_AH(action)) {
+		static std::set<VRActionHandle_t> diagBadHandles;
+		if (diagBadHandles.insert(action).second)
+			OOVR_LOGF("DIAG GetDigitalActionData with unknown/dummy handle 0x%llx (see DIAG GetActionHandle lines for its name)",
+			    (unsigned long long)action);
+	}
 	GET_ACTION_FROM_HANDLE(act, action);
 
 	ZeroMemory(pActionData, unActionDataSize);
@@ -1629,6 +1731,51 @@ EVRInputError BaseInput::GetDigitalActionData(VRActionHandle_t action, InputDigi
 			act->previousSerial = syncSerialDigital;
 		}
 		pActionData->bChanged |= act->deltaState.x != 0.0;
+	}
+
+	// DIAG 3: exactly what the game gets back for the watched actions, logged whenever any of it changes
+	// (per action and per ulRestrictToDevice value), plus how many identical calls happened in between.
+	if (diagWatched(act->fullName)) {
+		struct DiagState {
+			std::string sig;
+			uint64_t calls = 0;
+		};
+		static std::map<std::pair<Action*, VRInputValueHandle_t>, DiagState> diagLast;
+		DiagState& ds = diagLast[std::make_pair(act, ulRestrictToDevice)];
+		ds.calls++;
+
+		std::string raw;
+		for (size_t i = 0; i < allSubactionPaths.size() && i < 2; i++) {
+			raw += i == 0 ? " rawL=" : " rawR=";
+			if (act->xr == XR_NULL_HANDLE) {
+				raw += "noXrAction";
+				continue;
+			}
+			XrActionStateGetInfo gi = { XR_TYPE_ACTION_STATE_GET_INFO };
+			gi.action = act->xr;
+			gi.subactionPath = allSubactionPaths[i];
+			XrActionStateFloat fs = { XR_TYPE_ACTION_STATE_FLOAT };
+			if (XR_FAILED(xrGetActionStateFloat(xr_session.get(), &gi, &fs))) {
+				raw += "err";
+				continue;
+			}
+			char buf[32];
+			snprintf(buf, sizeof(buf), "%.2f%s", fs.currentState, fs.isActive ? "" : "(inactive)");
+			raw += buf;
+		}
+
+		char sig[512];
+		snprintf(sig, sizeof(sig), "restrict=%s bActive=%d bState=%d bChanged=%d origin=%s profL=%s profR=%s%s",
+		    DIAG_IVH_NAME(ulRestrictToDevice).c_str(), pActionData->bActive ? 1 : 0, pActionData->bState ? 1 : 0,
+		    pActionData->bChanged ? 1 : 0, DIAG_IVH_NAME(pActionData->activeOrigin).c_str(),
+		    handInteractionProfiles[0] ? handInteractionProfiles[0]->GetPath().c_str() : "<null>",
+		    handInteractionProfiles[1] ? handInteractionProfiles[1]->GetPath().c_str() : "<null>", raw.c_str());
+		if (ds.sig != sig) {
+			OOVR_LOGF("DIAG digital %s serial=%llu calls=%llu %s", act->fullName.c_str(), (unsigned long long)syncSerial,
+			    (unsigned long long)ds.calls, sig);
+			ds.sig = sig;
+			ds.calls = 0;
+		}
 	}
 
 	// Note it's possible we didn't set any output if this action isn't bound to anything, just leave the
@@ -2343,6 +2490,17 @@ EVRInputError BaseInput::GetActionOrigins(VRActionSetHandle_t actionSetHandle, V
 		i++;
 	}
 
+	if (diagWatched(act->fullName)) {
+		static std::map<Action*, std::string> diagLastOrigins;
+		std::string list;
+		for (const std::string& path : sources)
+			list += " " + path;
+		if (diagLastOrigins[act] != list) {
+			diagLastOrigins[act] = list;
+			OOVR_LOGF("DIAG GetActionOrigins %s ->%s", act->fullName.c_str(), list.empty() ? " <none>" : list.c_str());
+		}
+	}
+
 	return VRInputError_None;
 }
 
@@ -2423,6 +2581,12 @@ EVRInputError BaseInput::GetOriginTrackedDeviceInfo(VRInputValueHandle_t origin,
 	info->devicePath = origin;
 	strcpy_arr(info->rchRenderModelComponentName, "getorigintrackeddeviceinfo_testing"); // TODO figure out how this should work
 
+	{
+		static std::set<VRInputValueHandle_t> diagSeen;
+		if (diagSeen.insert(origin).second)
+			OOVR_LOGF("DIAG GetOriginTrackedDeviceInfo %s -> device %u", DIAG_IVH_NAME(origin).c_str(), info->trackedDeviceIndex);
+	}
+
 	return VRInputError_None;
 }
 
@@ -2479,22 +2643,27 @@ EVRInputError BaseInput::GetActionBindingInfo(VRActionHandle_t actionHandle, OOV
 		strcpy_arr(info.rchInputPathName, inputPath.c_str());
 
 		// FIXME replace this initial hacky thing
+		// (fixed: these used to be written to bindingInfo[0] for every i, leaving entries 1..n without a mode/type)
 		switch (action->type) {
 		case ActionType::Boolean:
-			strcpy_arr(bindingInfo->rchModeName, "button");
-			strcpy_arr(bindingInfo->rchInputSourceType, "button");
+			strcpy_arr(info.rchModeName, "button");
+			strcpy_arr(info.rchInputSourceType, "button");
 			break;
 		case ActionType::Vector1:
-			strcpy_arr(bindingInfo->rchModeName, "trigger");
-			strcpy_arr(bindingInfo->rchInputSourceType, "trigger");
+			strcpy_arr(info.rchModeName, "trigger");
+			strcpy_arr(info.rchInputSourceType, "trigger");
 			break;
 		case ActionType::Vector2:
-			strcpy_arr(bindingInfo->rchModeName, "joystick");
-			strcpy_arr(bindingInfo->rchInputSourceType, "joystick");
+			strcpy_arr(info.rchModeName, "joystick");
+			strcpy_arr(info.rchInputSourceType, "joystick");
 			break;
 		default:
 			OOVR_ABORTF("Unimplemented action type %d for %s", static_cast<int>(action->type), pathStr.c_str());
 		}
+
+		if (diagWatched(action->fullName))
+			OOVR_LOGF("DIAG GetActionBindingInfo %s [%zu/%zu] source=%s device=%s input=%s mode=%s", action->fullName.c_str(), i,
+			    count, pathStr.c_str(), info.rchDevicePathName, info.rchInputPathName, info.rchModeName);
 	}
 
 	return VRInputError_None;
@@ -2538,6 +2707,11 @@ EVRInputError BaseInput::GetBindingVariant(vr::VRInputValueHandle_t ulDevicePath
 	}
 
 	OOVR_SOFT_ABORT("GetBindingVariant not implemented");
+	{
+		static std::set<VRInputValueHandle_t> diagSeen;
+		if (diagSeen.insert(ulDevicePath).second)
+			OOVR_LOGF("DIAG GetBindingVariant(%s) -> \"\"", DIAG_IVH_NAME(ulDevicePath).c_str());
+	}
 
 	*pchVariantArray = 0;
 	return VRInputError_None;
