@@ -1722,6 +1722,8 @@ EVRInputError BaseInput::GetDigitalActionData(VRActionHandle_t action, InputDigi
 
 	XrActionStateGetInfo getInfo = { XR_TYPE_ACTION_STATE_GET_INFO };
 	getInfo.action = act->xr;
+	bool diagRuntimeChanged = false;
+	bool diagHasBoundSource = false;
 
 	// Unfortunately to implement activeOrigin we have to loop through and query each action state
 	for (size_t i = 0; i < allSubactionPaths.size(); i++) {
@@ -1737,6 +1739,23 @@ EVRInputError BaseInput::GetDigitalActionData(VRActionHandle_t action, InputDigi
 		getInfo.subactionPath = subactionPath;
 		XrActionStateBoolean state = { XR_TYPE_ACTION_STATE_BOOLEAN };
 		OOVR_FAILED_XR_ABORT(getBooleanOrDpadData(handInteractionProfiles[i], *act, &getInfo, &state));
+		diagRuntimeChanged |= state.changedSinceLastSync;
+
+		// Some runtimes report an action as active for every subaction path even when it only has a
+		// bound source on one hand. activeOriginFromSubaction returns the bare subaction path as its
+		// fallback when no matching bound source exists; do not expose that invented origin as an
+		// active OpenVR action. Alyx queries ShowInventory separately for both hands and expects the
+		// unbound hand to remain inactive.
+		const char* subactionName = allSubactionPathNames[i].c_str();
+		VRInputValueHandle_t activeOrigin = activeOriginFromSubaction(act, subactionName);
+		const InputValueHandle* origin = cast_IVH(activeOrigin);
+		const size_t subactionNameLength = strlen(subactionName);
+		const bool hasBoundSource = origin && origin->path.size() > subactionNameLength &&
+		    origin->path.compare(0, subactionNameLength, subactionName) == 0 && origin->path[subactionNameLength] == '/';
+		diagHasBoundSource |= hasBoundSource;
+		// Virtual d-pad/double-click actions have no XrAction and must retain their existing fallback.
+		if (act->xr != XR_NULL_HANDLE && !hasBoundSource)
+			continue;
 
 		// If the subaction isn't set, or it was set but not active, or it was set
 		// but the state was false and it's not now, then override it.
@@ -1747,9 +1766,7 @@ EVRInputError BaseInput::GetDigitalActionData(VRActionHandle_t action, InputDigi
 
 		pActionData->bState = state.currentState;
 		pActionData->bActive = state.isActive;
-		pActionData->bChanged = state.changedSinceLastSync;
-		// TODO implement fUpdateTime
-		pActionData->activeOrigin = activeOriginFromSubaction(act, allSubactionPathNames[i].c_str());
+		pActionData->activeOrigin = activeOrigin;
 	}
 
 	if (pActionData->bActive) {
@@ -1763,7 +1780,9 @@ EVRInputError BaseInput::GetDigitalActionData(VRActionHandle_t action, InputDigi
 			edge.previous = state;
 			edge.serial = syncSerialDigital;
 		}
-		pActionData->bChanged |= edge.changed;
+		// The runtime flag is not reliable for float-backed digital actions (and MoltenVR can repeat
+		// it without a state transition). The per-device edge tracker is the sole source of bChanged.
+		pActionData->bChanged = edge.changed;
 
 		// SteamVR: "Time relative to now when this event happened. Will be negative to indicate a past time."
 		// OpenComposite used to leave it at 0, i.e. every button looked like it had just changed state.
@@ -1801,15 +1820,22 @@ EVRInputError BaseInput::GetDigitalActionData(VRActionHandle_t action, InputDigi
 			raw += buf;
 		}
 
-		char sig[512];
-		snprintf(sig, sizeof(sig), "restrict=%s bActive=%d bState=%d bChanged=%d origin=%s profL=%s profR=%s%s",
+		// fUpdateTime changes continuously, so log it in one-second buckets to keep the diagnostic
+		// useful without producing a line for every poll. The exact sync counters are printed when
+		// any stable diagnostic field changes, but are deliberately excluded from the signature.
+		const int updateAgeSeconds = pActionData->bActive ? static_cast<int>(-pActionData->fUpdateTime) : -1;
+		char sig[640];
+		snprintf(sig, sizeof(sig),
+		    "restrict=%s bActive=%d bState=%d bChanged=%d runtimeChanged=%d boundSource=%d ageSec=%d origin=%s profL=%s profR=%s%s",
 		    DIAG_IVH_NAME(ulRestrictToDevice).c_str(), pActionData->bActive ? 1 : 0, pActionData->bState ? 1 : 0,
-		    pActionData->bChanged ? 1 : 0, DIAG_IVH_NAME(pActionData->activeOrigin).c_str(),
+		    pActionData->bChanged ? 1 : 0, diagRuntimeChanged ? 1 : 0, diagHasBoundSource ? 1 : 0, updateAgeSeconds,
+		    DIAG_IVH_NAME(pActionData->activeOrigin).c_str(),
 		    handInteractionProfiles[0] ? handInteractionProfiles[0]->GetPath().c_str() : "<null>",
 		    handInteractionProfiles[1] ? handInteractionProfiles[1]->GetPath().c_str() : "<null>", raw.c_str());
 		if (ds.sig != sig) {
-			OOVR_LOGF("DIAG digital %s serial=%llu calls=%llu %s", act->fullName.c_str(), (unsigned long long)syncSerial,
-			    (unsigned long long)ds.calls, sig);
+			OOVR_LOGF("DIAG digital %s serial=%llu digitalSerial=%llu calls=%llu fUpdateTime=%.3f %s", act->fullName.c_str(),
+			    (unsigned long long)syncSerial, (unsigned long long)syncSerialDigital, (unsigned long long)ds.calls,
+			    pActionData->fUpdateTime, sig);
 			ds.sig = sig;
 			ds.calls = 0;
 		}
