@@ -94,8 +94,9 @@ static void diagNoteCall(const char* kind, const std::string& fullName)
 	static std::set<std::string> seen;
 	std::string key = std::string(kind) + " " + fullName;
 	if (seen.insert(key).second) {
-		OOVR_LOGF("DIAG firstcall %s%s", key.c_str(),
-		    oovr_global_configuration.DiagSuppressLeftX() ? " (diagSuppressLeftX=1)" : "");
+		OOVR_LOGF("DIAG firstcall %s suppressLeftX actions=%d legacy=%d", key.c_str(),
+		    oovr_global_configuration.DiagSuppressLeftXActions() ? 1 : 0,
+		    oovr_global_configuration.DiagSuppressLeftXLegacy() ? 1 : 0);
 	}
 }
 
@@ -1897,7 +1898,7 @@ EVRInputError BaseInput::GetDigitalActionData(VRActionHandle_t action, InputDigi
 	}
 
 	diagNoteCall("digital", act->fullName);
-	if (oovr_global_configuration.DiagSuppressLeftX() && diagIsLeftXAction(act->fullName)) {
+	if (oovr_global_configuration.DiagSuppressLeftXActions() && diagIsLeftXAction(act->fullName)) {
 		pActionData->bState = false;
 		pActionData->bChanged = false;
 	}
@@ -2118,7 +2119,7 @@ EVRInputError BaseInput::GetAnalogActionData(VRActionHandle_t action, InputAnalo
 	}
 
 	diagNoteCall("analog", act->fullName);
-	if (oovr_global_configuration.DiagSuppressLeftX() && diagIsLeftXAction(act->fullName)) {
+	if (oovr_global_configuration.DiagSuppressLeftXActions() && diagIsLeftXAction(act->fullName)) {
 		pActionData->x = pActionData->y = pActionData->z = 0;
 		pActionData->deltaX = pActionData->deltaY = pActionData->deltaZ = 0;
 	}
@@ -3058,7 +3059,7 @@ bool BaseInput::GetLegacyControllerState(vr::TrackedDeviceIndex_t controllerDevi
 	bool result = GetLegacyControllerStateImpl(controllerDeviceIndex, state);
 
 	int diagHand = DeviceIndexToHandId(controllerDeviceIndex);
-	if (diagHand == 0 && oovr_global_configuration.DiagSuppressLeftX()) {
+	if (diagHand == 0 && oovr_global_configuration.DiagSuppressLeftXLegacy()) {
 		state->ulButtonPressed &= ~((uint64_t)1 << vr::k_EButton_A);
 		state->ulButtonTouched &= ~((uint64_t)1 << vr::k_EButton_A);
 	}

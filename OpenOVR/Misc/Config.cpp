@@ -151,6 +151,8 @@ int Config::ini_handler(void* user, const char* pSection,
 		CFGOPT(bool, logAllOpenVRCalls);
 		CFGOPT(bool, enforceActionSetActivity);
 		CFGOPT(bool, diagSuppressLeftX);
+		CFGOPT(bool, diagSuppressLeftXActions);
+		CFGOPT(bool, diagSuppressLeftXLegacy);
 	}
 
 #undef CFGOPT

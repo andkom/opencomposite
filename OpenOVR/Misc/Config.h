@@ -19,6 +19,8 @@ public:
 	float HiddenMeshVerticalScale() const { return hiddenMeshVerticalScale; }
 	inline bool LogAllOpenVRCalls() const { return logAllOpenVRCalls; }
 	inline bool DiagSuppressLeftX() const { return diagSuppressLeftX; }
+	inline bool DiagSuppressLeftXActions() const { return diagSuppressLeftX || diagSuppressLeftXActions; }
+	inline bool DiagSuppressLeftXLegacy() const { return diagSuppressLeftX || diagSuppressLeftXLegacy; }
 	inline bool EnforceActionSetActivity() const { return enforceActionSetActivity; }
 
 private:
@@ -46,6 +48,9 @@ private:
 	// DIAG (X-button investigation): hide the left X button from the game on every OpenComposite path:
 	// the five /actions/interact actions bound to it and k_EButton_A of the left legacy controller state.
 	bool diagSuppressLeftX = false;
+	// DIAG: the same, split by path: only the five /actions/interact actions, or only the legacy k_EButton_A bit.
+	bool diagSuppressLeftXActions = false;
+	bool diagSuppressLeftXLegacy = false;
 };
 
 extern Config oovr_global_configuration;
