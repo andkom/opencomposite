@@ -1754,13 +1754,20 @@ EVRInputError BaseInput::GetDigitalActionData(VRActionHandle_t action, InputDigi
 
 	if (pActionData->bActive) {
 		Action::DigitalEdge& edge = act->digitalEdges[ulRestrictToDevice];
+		const auto now = std::chrono::steady_clock::now();
 		if (syncSerialDigital > edge.serial) {
-			const bool now = pActionData->bState;
-			edge.changed = now != edge.previous;
-			edge.previous = now;
+			const bool state = pActionData->bState;
+			edge.changed = state != edge.previous;
+			if (edge.changed || edge.serial == 0)
+				edge.changeTime = now;
+			edge.previous = state;
 			edge.serial = syncSerialDigital;
 		}
 		pActionData->bChanged |= edge.changed;
+
+		// SteamVR: "Time relative to now when this event happened. Will be negative to indicate a past time."
+		// OpenComposite used to leave it at 0, i.e. every button looked like it had just changed state.
+		pActionData->fUpdateTime = -std::chrono::duration<float>(now - edge.changeTime).count();
 	}
 
 	// DIAG 3: exactly what the game gets back for the watched actions, logged whenever any of it changes
