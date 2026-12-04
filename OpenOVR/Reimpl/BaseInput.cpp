@@ -1617,19 +1617,24 @@ EVRInputError BaseInput::GetDigitalActionData(VRActionHandle_t action, InputDigi
 		pActionData->bState = state.currentState;
 		pActionData->bActive = state.isActive;
 		pActionData->bChanged = state.changedSinceLastSync;
-		// TODO implement fUpdateTime
 		pActionData->activeOrigin = activeOriginFromSubaction(act, allSubactionPathNames[i].c_str());
 	}
 
 	if (pActionData->bActive) {
 		Action::DigitalEdge& edge = act->digitalEdges[ulRestrictToDevice];
+		const auto now = std::chrono::steady_clock::now();
 		if (syncSerialDigital > edge.serial) {
 			const bool state = pActionData->bState;
 			edge.changed = state != edge.previous;
+			if (edge.changed || edge.serial == 0)
+				edge.changeTime = now;
 			edge.previous = state;
 			edge.serial = syncSerialDigital;
 		}
 		pActionData->bChanged |= edge.changed;
+
+		// OpenVR: "Time relative to now when this event happened. Will be negative to indicate a past time."
+		pActionData->fUpdateTime = -std::chrono::duration<float>(now - edge.changeTime).count();
 	}
 
 	// Note it's possible we didn't set any output if this action isn't bound to anything, just leave the

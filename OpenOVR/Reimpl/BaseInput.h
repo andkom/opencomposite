@@ -4,6 +4,7 @@
 // FIXME don't do that, it's ugly and slows down the build when modifying headers
 
 #include "Drivers/Backend.h"
+#include <chrono>
 #include <numbers>
 #include <span>
 #include <string>
@@ -669,6 +670,8 @@ private:
 			bool previous = false;
 			bool changed = false;
 			uint64_t serial = 0;
+			// When bState last changed (or the first query, if it never did), for fUpdateTime.
+			std::chrono::steady_clock::time_point changeTime{};
 		};
 		std::unordered_map<vr::VRInputValueHandle_t, DigitalEdge> digitalEdges;
 
