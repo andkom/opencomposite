@@ -11,6 +11,7 @@ The GameNative commits sit on top of upstream history, so `git log upstream/mast
 - `VR_Init` with `VRApplication_Background` returns `VRInitError_Init_NoServerForBackgroundApp` on Windows. GameNative embeds OpenComposite in each Wine process and has no shared vrserver, so helper processes must not open a competing OpenXR session.
 - The OpenVR 2.15.6 interfaces, `IVRIPCResourceManagerClient` lookup, `VRControlPanel` export and SteamVR 2.15.6 runtime version that Half-Life: Alyx needs.
 - `GetOutputDevice` returns the D3D adapter LUID.
+- Games that use an action manifest get a blank legacy controller state (`IVRSystem::GetControllerState`), so raw buttons don't leak into them; the `legacyInputWithActionManifest` option restores the old behaviour.
 - `GetFrameTiming`, `GetFrameTimings`, `GetCumulativeStats` and `GetFrameTimeRemaining` report measured frame intervals, missed vsyncs and an estimated render time instead of constants, so games with dynamic resolution can react to the real frame rate.
 
 ## Merging upstream
@@ -198,6 +199,8 @@ The available options are:
 	* The scaling factor used for the hidden area mesh if supported by the application. The hidden area mesh is a region that the game doesn't render to. If you set this lower e.g. `0.8` then less will be drawn at the very top and very bottom of the image improving performance. Suggested range is `0.5` to `1.0`.
 * `logAllOpenVRCalls` - boolean, default `false`
 	* Log every OpenVR call a game makes. Similar to `logGetTrackedProperty`, this clutters logs and should not be enabled unless necessary.
+* `legacyInputWithActionManifest` - boolean, default `false`
+	* Return the real controller buttons and axes from the legacy `IVRSystem::GetControllerState` to games that use the SteamVR Input system (an action manifest). By default such games get a blank legacy state, since they should read their input through `IVRInput`; Half-Life: Alyx otherwise turns the player whenever the left X button is pressed. Enable this only if a game that uses an action manifest still relies on legacy controller state.
 
 The possible types are as follows:
 

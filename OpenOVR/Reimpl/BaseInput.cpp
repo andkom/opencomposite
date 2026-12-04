@@ -30,6 +30,7 @@
 #include <utility>
 
 #include "Misc/xrmoreutils.h"
+#include "Misc/Config.h"
 
 // Use RenderModels for the pose offsets, which are the same as component positions
 #include "BaseRenderModels.h"
@@ -2509,16 +2510,16 @@ EVRInputError BaseInput::GetActionBindingInfo(VRActionHandle_t actionHandle, OOV
 		// FIXME replace this initial hacky thing
 		switch (action->type) {
 		case ActionType::Boolean:
-			strcpy_arr(bindingInfo->rchModeName, "button");
-			strcpy_arr(bindingInfo->rchInputSourceType, "button");
+			strcpy_arr(info.rchModeName, "button");
+			strcpy_arr(info.rchInputSourceType, "button");
 			break;
 		case ActionType::Vector1:
-			strcpy_arr(bindingInfo->rchModeName, "trigger");
-			strcpy_arr(bindingInfo->rchInputSourceType, "trigger");
+			strcpy_arr(info.rchModeName, "trigger");
+			strcpy_arr(info.rchInputSourceType, "trigger");
 			break;
 		case ActionType::Vector2:
-			strcpy_arr(bindingInfo->rchModeName, "joystick");
-			strcpy_arr(bindingInfo->rchInputSourceType, "joystick");
+			strcpy_arr(info.rchModeName, "joystick");
+			strcpy_arr(info.rchInputSourceType, "joystick");
 			break;
 		default:
 			OOVR_ABORTF("Unimplemented action type %d for %s", static_cast<int>(action->type), pathStr.c_str());
@@ -2679,6 +2680,14 @@ bool BaseInput::GetLegacyControllerState(vr::TrackedDeviceIndex_t controllerDevi
 	int hand = DeviceIndexToHandId(controllerDeviceIndex);
 	if (hand == -1)
 		return false;
+
+	// Applications that loaded an action manifest read their input through IVRInput. Return a blank legacy
+	// state to them, like xrizer does: otherwise the raw buttons leak into games that still poll
+	// GetControllerState. Half-Life: Alyx does, and turns the player left whenever the left X button
+	// (k_EButton_A in the legacy state) is pressed.
+	if (hasLoadedActions && !usingLegacyInput && !oovr_global_configuration.LegacyInputWithActionManifest())
+		return true;
+
 	LegacyControllerActions& ctrl = legacyControllers[hand];
 
 	auto bindButton = [state](XrAction action, XrAction touch, int shift) {
