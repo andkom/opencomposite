@@ -1753,13 +1753,14 @@ EVRInputError BaseInput::GetDigitalActionData(VRActionHandle_t action, InputDigi
 	}
 
 	if (pActionData->bActive) {
-		if (syncSerialDigital > act->previousSerial) {
-			const float fState = pActionData->bState ? 1.0f : 0.0f;
-			act->deltaState.x = fState - act->previousState.x;
-			act->previousState.x = fState;
-			act->previousSerial = syncSerialDigital;
+		Action::DigitalEdge& edge = act->digitalEdges[ulRestrictToDevice];
+		if (syncSerialDigital > edge.serial) {
+			const bool now = pActionData->bState;
+			edge.changed = now != edge.previous;
+			edge.previous = now;
+			edge.serial = syncSerialDigital;
 		}
-		pActionData->bChanged |= act->deltaState.x != 0.0;
+		pActionData->bChanged |= edge.changed;
 	}
 
 	// DIAG 3: exactly what the game gets back for the watched actions, logged whenever any of it changes
