@@ -1607,6 +1607,27 @@ EVRInputError BaseInput::GetDigitalActionData(VRActionHandle_t action, InputDigi
 		XrActionStateBoolean state = { XR_TYPE_ACTION_STATE_BOOLEAN };
 		OOVR_FAILED_XR_ABORT(getBooleanOrDpadData(handInteractionProfiles[i], *act, &getInfo, &state));
 
+		// Some runtimes (e.g. MoltenVR) report an action as active for every subaction path, even when
+		// it only has a bound source on one hand. activeOriginFromSubaction then falls back to the bare
+		// subaction path, i.e. an invented origin like /user/hand/left. Do not expose that as an active
+		// action: Half-Life: Alyx queries ShowInventory (bound to the right hand only) for both hands and
+		// ignores the action when the unbound hand also reports it active.
+		const char* subactionName = allSubactionPathNames[i].c_str();
+		VRInputValueHandle_t activeOrigin = activeOriginFromSubaction(act, subactionName);
+		const InputValueHandle* origin = cast_IVH(activeOrigin);
+		const size_t subactionNameLength = strlen(subactionName);
+		const bool hasBoundSource = origin && origin->path.size() > subactionNameLength
+		    && origin->path.compare(0, subactionNameLength, subactionName) == 0 && origin->path[subactionNameLength] == '/';
+
+		// D-pad, double-click and forced inputs are synthesized from other actions for the active
+		// interaction profile, so they do not necessarily appear in this action's bound sources.
+		const auto& perProfileData = act->perProfileData.contains(handInteractionProfiles[i]) ? act->perProfileData[handInteractionProfiles[i]] : Action::defaultActionData;
+		const bool syntheticBinding = !perProfileData.dpadBindings.empty() || !perProfileData.dclickBindings.empty()
+		    || std::find(perProfileData.forcedSubactionPaths.begin(), perProfileData.forcedSubactionPaths.end(), subactionPath) != perProfileData.forcedSubactionPaths.end();
+
+		if (act->xr != XR_NULL_HANDLE && !hasBoundSource && !syntheticBinding)
+			continue;
+
 		// If the subaction isn't set, or it was set but not active, or it was set
 		// but the state was false and it's not now, then override it.
 		const bool nowActive = state.isActive && !pActionData->bActive;
@@ -1616,8 +1637,7 @@ EVRInputError BaseInput::GetDigitalActionData(VRActionHandle_t action, InputDigi
 
 		pActionData->bState = state.currentState;
 		pActionData->bActive = state.isActive;
-		pActionData->bChanged = state.changedSinceLastSync;
-		pActionData->activeOrigin = activeOriginFromSubaction(act, allSubactionPathNames[i].c_str());
+		pActionData->activeOrigin = activeOrigin;
 	}
 
 	if (pActionData->bActive) {
@@ -1631,7 +1651,9 @@ EVRInputError BaseInput::GetDigitalActionData(VRActionHandle_t action, InputDigi
 			edge.previous = state;
 			edge.serial = syncSerialDigital;
 		}
-		pActionData->bChanged |= edge.changed;
+		// changedSinceLastSync is not reliable for float-backed digital actions, and some runtimes repeat it
+		// without a state transition, so the per-device edge tracker is the sole source of bChanged.
+		pActionData->bChanged = edge.changed;
 
 		// OpenVR: "Time relative to now when this event happened. Will be negative to indicate a past time."
 		pActionData->fUpdateTime = -std::chrono::duration<float>(now - edge.changeTime).count();
