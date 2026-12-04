@@ -61,5 +61,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $notes = "Built from $($env:GITHUB_SHA.Substring(0, 7)) of this repository.`n`n``````n$(Get-Content build/out/opencomposite_x64.dll.sha256)`n$(Get-Content build/out/opencomposite_x86.dll.sha256)`n``````"
+          # Single-quoted so the backticks of the Markdown code fence are not PowerShell escapes.
+          $fence = '```'
+          $notes = "Built from $($env:GITHUB_SHA.Substring(0, 7)) of this repository.`n`n$fence`n$(Get-Content build/out/opencomposite_x64.dll.sha256)`n$(Get-Content build/out/opencomposite_x86.dll.sha256)`n$fence"
           gh release create $env:GITHUB_REF_NAME build/out/opencomposite_x64.dll build/out/opencomposite_x64.dll.sha256 build/out/opencomposite_x86.dll build/out/opencomposite_x86.dll.sha256 --title $env:GITHUB_REF_NAME --notes $notes
