@@ -1622,13 +1622,14 @@ EVRInputError BaseInput::GetDigitalActionData(VRActionHandle_t action, InputDigi
 	}
 
 	if (pActionData->bActive) {
-		if (syncSerialDigital > act->previousSerial) {
-			const float fState = pActionData->bState ? 1.0f : 0.0f;
-			act->deltaState.x = fState - act->previousState.x;
-			act->previousState.x = fState;
-			act->previousSerial = syncSerialDigital;
+		Action::DigitalEdge& edge = act->digitalEdges[ulRestrictToDevice];
+		if (syncSerialDigital > edge.serial) {
+			const bool state = pActionData->bState;
+			edge.changed = state != edge.previous;
+			edge.previous = state;
+			edge.serial = syncSerialDigital;
 		}
-		pActionData->bChanged |= act->deltaState.x != 0.0;
+		pActionData->bChanged |= edge.changed;
 	}
 
 	// Note it's possible we didn't set any output if this action isn't bound to anything, just leave the
