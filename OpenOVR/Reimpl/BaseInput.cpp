@@ -2481,16 +2481,16 @@ EVRInputError BaseInput::GetActionBindingInfo(VRActionHandle_t actionHandle, OOV
 		// FIXME replace this initial hacky thing
 		switch (action->type) {
 		case ActionType::Boolean:
-			strcpy_arr(bindingInfo->rchModeName, "button");
-			strcpy_arr(bindingInfo->rchInputSourceType, "button");
+			strcpy_arr(info.rchModeName, "button");
+			strcpy_arr(info.rchInputSourceType, "button");
 			break;
 		case ActionType::Vector1:
-			strcpy_arr(bindingInfo->rchModeName, "trigger");
-			strcpy_arr(bindingInfo->rchInputSourceType, "trigger");
+			strcpy_arr(info.rchModeName, "trigger");
+			strcpy_arr(info.rchInputSourceType, "trigger");
 			break;
 		case ActionType::Vector2:
-			strcpy_arr(bindingInfo->rchModeName, "joystick");
-			strcpy_arr(bindingInfo->rchInputSourceType, "joystick");
+			strcpy_arr(info.rchModeName, "joystick");
+			strcpy_arr(info.rchInputSourceType, "joystick");
 			break;
 		default:
 			OOVR_ABORTF("Unimplemented action type %d for %s", static_cast<int>(action->type), pathStr.c_str());
