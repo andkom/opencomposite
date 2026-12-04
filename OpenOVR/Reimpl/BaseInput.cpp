@@ -94,9 +94,10 @@ static void diagNoteCall(const char* kind, const std::string& fullName)
 	static std::set<std::string> seen;
 	std::string key = std::string(kind) + " " + fullName;
 	if (seen.insert(key).second) {
-		OOVR_LOGF("DIAG firstcall %s suppressLeftX actions=%d legacy=%d", key.c_str(),
+		OOVR_LOGF("DIAG firstcall %s suppressLeftX actions=%d legacy=%d suppressAllLegacy=%d", key.c_str(),
 		    oovr_global_configuration.DiagSuppressLeftXActions() ? 1 : 0,
-		    oovr_global_configuration.DiagSuppressLeftXLegacy() ? 1 : 0);
+		    oovr_global_configuration.DiagSuppressLeftXLegacy() ? 1 : 0,
+		    oovr_global_configuration.DiagSuppressAllLegacy() ? 1 : 0);
 	}
 }
 
@@ -3065,18 +3066,26 @@ bool BaseInput::GetLegacyControllerState(vr::TrackedDeviceIndex_t controllerDevi
 	}
 
 	// DIAG: does the game read legacy controller state at all, and what does it see?
+	// With diagSuppressAllLegacy the logged state is what the game would have received; zeroed=1 marks that it got zeros.
+	bool diagZeroAll = oovr_global_configuration.DiagSuppressAllLegacy() && hasLoadedActions && !usingLegacyInput;
 	static std::map<vr::TrackedDeviceIndex_t, std::pair<std::string, uint64_t>> legacyLast;
 	auto& ll = legacyLast[controllerDeviceIndex];
 	ll.second++;
 	auto bucket = [](float v) { return v > 0.3f ? 1 : (v < -0.3f ? -1 : 0); };
 	char sig[160];
-	snprintf(sig, sizeof(sig), "hand=%d pressed=0x%llx touched=0x%llx stick=%d,%d", diagHand,
+	snprintf(sig, sizeof(sig), "hand=%d pressed=0x%llx touched=0x%llx stick=%d,%d zeroed=%d", diagHand,
 	    (unsigned long long)state->ulButtonPressed, (unsigned long long)state->ulButtonTouched,
-	    bucket(state->rAxis[0].x), bucket(state->rAxis[0].y));
+	    bucket(state->rAxis[0].x), bucket(state->rAxis[0].y), diagZeroAll ? 1 : 0);
 	if (ll.first != sig) {
 		OOVR_LOGF("DIAG legacy device=%u calls=%llu %s", controllerDeviceIndex, (unsigned long long)ll.second, sig);
 		ll.first = sig;
 		ll.second = 0;
+	}
+
+	if (diagZeroAll) {
+		uint32_t packet = state->unPacketNum;
+		*state = vr::VRControllerState_t{};
+		state->unPacketNum = packet;
 	}
 	return result;
 }

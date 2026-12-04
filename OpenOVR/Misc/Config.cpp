@@ -153,6 +153,7 @@ int Config::ini_handler(void* user, const char* pSection,
 		CFGOPT(bool, diagSuppressLeftX);
 		CFGOPT(bool, diagSuppressLeftXActions);
 		CFGOPT(bool, diagSuppressLeftXLegacy);
+		CFGOPT(bool, diagSuppressAllLegacy);
 	}
 
 #undef CFGOPT

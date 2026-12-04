@@ -21,6 +21,7 @@ public:
 	inline bool DiagSuppressLeftX() const { return diagSuppressLeftX; }
 	inline bool DiagSuppressLeftXActions() const { return diagSuppressLeftX || diagSuppressLeftXActions; }
 	inline bool DiagSuppressLeftXLegacy() const { return diagSuppressLeftX || diagSuppressLeftXLegacy; }
+	inline bool DiagSuppressAllLegacy() const { return diagSuppressAllLegacy; }
 	inline bool EnforceActionSetActivity() const { return enforceActionSetActivity; }
 
 private:
@@ -51,6 +52,9 @@ private:
 	// DIAG: the same, split by path: only the five /actions/interact actions, or only the legacy k_EButton_A bit.
 	bool diagSuppressLeftXActions = false;
 	bool diagSuppressLeftXLegacy = false;
+	// DIAG: return an all-zero legacy controller state (still returning true) to applications that loaded a real
+	// action manifest, like xrizer does. Candidate for the principled fix of the X button turning the player.
+	bool diagSuppressAllLegacy = false;
 };
 
 extern Config oovr_global_configuration;
