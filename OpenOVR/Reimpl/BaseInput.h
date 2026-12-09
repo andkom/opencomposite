@@ -555,6 +555,9 @@ private:
 
 		// Triggers the haptic action in the current action set once this becomes clicked (useful for Index touchpads)
 		bool triggerHapticOnClick = false;
+
+		// The hand (subaction path) whose input this binding reads, or XR_NULL_PATH if unknown.
+		XrPath subactionPath = XR_NULL_PATH;
 	};
 
 	struct DClickBindingInfo {
@@ -570,6 +573,9 @@ private:
 
 		// the previous state of the double click binding
 		bool last_state;
+
+		// The hand (subaction path) whose input this binding reads, or XR_NULL_PATH if unknown.
+		XrPath subactionPath = XR_NULL_PATH;
 	};
 
 	enum class PoseBindingPoint {
@@ -865,6 +871,18 @@ private:
 	 * hand, rather than the bare subaction path activeOriginFromSubaction falls back to.
 	 */
 	bool boundOriginFromSubaction(Action* action, const char* subactionPath, VRInputValueHandle_t* activeOrigin);
+
+	/**
+	 * Find the subaction path (hand) an OpenVR binding path like /user/hand/left/input/joystick belongs to,
+	 * or XR_NULL_PATH if it doesn't belong to a hand.
+	 */
+	XrPath subactionPathForBinding(const std::string& importBasePath) const;
+
+	/**
+	 * Check if a d-pad or double-click binding reads its input from the given hand. Bindings whose hand is
+	 * unknown, and queries without a subaction path, match any hand.
+	 */
+	static bool syntheticBindingMatchesSubaction(XrPath bindingSubactionPath, XrPath subactionPath);
 
 	/**
 	 * Get the state for a digital action, which could be bound to a DPad action.

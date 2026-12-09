@@ -1136,6 +1136,7 @@ void BaseInput::LoadDpadAction(const InteractionProfile& profile, const std::str
 	}
 
 	// add dpad parent to action
+	dpad_info.subactionPath = subactionPathForBinding(importBasePath);
 	action->perProfileData[&profile].dpadBindings.push_back({ parentName, dpad_info });
 }
 
@@ -1151,6 +1152,7 @@ void BaseInput::LoadDClickAction(const InteractionProfile& profile, const std::s
 	DClickBindingInfo dclickInfo;
 	dclickInfo.first_click_time = 0;
 	dclickInfo.last_state = false;
+	dclickInfo.subactionPath = subactionPathForBinding(importBasePath);
 
 	// create the source click action
 	XrActionCreateInfo info{ XR_TYPE_ACTION_CREATE_INFO };
@@ -1438,6 +1440,11 @@ XrResult BaseInput::getBooleanOrDpadData(const InteractionProfile* profile, Acti
 	// double clicks: check time between clicks and emulate openvr 'double' inputs
 	if (!perProfileData.dclickBindings.empty())
 		for (auto& dclick_info : action.perProfileData[profile].dclickBindings) {
+			// The click action is created for both hands, but it is only bound on one of them. Some runtimes
+			// (e.g. MoltenVR) still report it active on the other hand, so don't read it for the wrong hand.
+			if (!syntheticBindingMatchesSubaction(dclick_info.subactionPath, getInfo->subactionPath))
+				continue;
+
 			XrActionStateBoolean click_state = { XR_TYPE_ACTION_STATE_BOOLEAN };
 
 			// read state of the source click binding
@@ -1488,6 +1495,12 @@ XrResult BaseInput::getBooleanOrDpadData(const InteractionProfile* profile, Acti
 	// dpad bindings: need to read parent state(s) and fill in state ourselves
 	if (!perProfileData.dpadBindings.empty())
 		for (auto& [parent_name, dpad_info] : action.perProfileData[profile].dpadBindings) {
+			// The dpad parent action is created for both hands, but it is only bound on one of them. Some runtimes
+			// (e.g. MoltenVR) still report it active on the other hand, which made Half-Life: Alyx see the left
+			// stick teleport action on the right hand and draw the teleport arc from the right controller.
+			if (!syntheticBindingMatchesSubaction(dpad_info.subactionPath, getInfo->subactionPath))
+				continue;
+
 			// read state of parent
 			XrActionStateVector2f parent_state = { XR_TYPE_ACTION_STATE_VECTOR2F };
 			auto iter = DpadBindingInfo::parents.find(parent_name);
@@ -1619,7 +1632,10 @@ EVRInputError BaseInput::GetDigitalActionData(VRActionHandle_t action, InputDigi
 		// D-pad, double-click and forced inputs are synthesized from other actions for the active
 		// interaction profile, so they do not necessarily appear in this action's bound sources.
 		const auto& perProfileData = act->perProfileData.contains(handInteractionProfiles[i]) ? act->perProfileData[handInteractionProfiles[i]] : Action::defaultActionData;
-		const bool syntheticBinding = !perProfileData.dpadBindings.empty() || !perProfileData.dclickBindings.empty()
+		const bool syntheticBinding = std::any_of(perProfileData.dpadBindings.begin(), perProfileData.dpadBindings.end(),
+		                                  [&](const auto& binding) { return syntheticBindingMatchesSubaction(binding.second.subactionPath, subactionPath); })
+		    || std::any_of(perProfileData.dclickBindings.begin(), perProfileData.dclickBindings.end(),
+		        [&](const DClickBindingInfo& binding) { return syntheticBindingMatchesSubaction(binding.subactionPath, subactionPath); })
 		    || std::find(perProfileData.forcedSubactionPaths.begin(), perProfileData.forcedSubactionPaths.end(), subactionPath) != perProfileData.forcedSubactionPaths.end();
 
 		if (act->xr != XR_NULL_HANDLE && !hasBoundSource && !syntheticBinding)
@@ -2678,6 +2694,21 @@ bool BaseInput::boundOriginFromSubaction(Action* action, const char* subactionPa
 	const size_t subactionPathLength = strlen(subactionPath);
 	return origin && origin->path.size() > subactionPathLength
 	    && origin->path.compare(0, subactionPathLength, subactionPath) == 0 && origin->path[subactionPathLength] == '/';
+}
+
+XrPath BaseInput::subactionPathForBinding(const std::string& importBasePath) const
+{
+	for (size_t i = 0; i < allSubactionPathNames.size(); i++) {
+		const std::string& name = allSubactionPathNames[i];
+		if (importBasePath.size() > name.size() && importBasePath.starts_with(name) && importBasePath[name.size()] == '/')
+			return allSubactionPaths[i];
+	}
+	return XR_NULL_PATH;
+}
+
+bool BaseInput::syntheticBindingMatchesSubaction(XrPath bindingSubactionPath, XrPath subactionPath)
+{
+	return bindingSubactionPath == XR_NULL_PATH || subactionPath == XR_NULL_PATH || bindingSubactionPath == subactionPath;
 }
 
 bool BaseInput::GetLegacyControllerState(vr::TrackedDeviceIndex_t controllerDeviceIndex, vr::VRControllerState_t* state)
