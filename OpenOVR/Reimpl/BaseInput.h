@@ -861,6 +861,12 @@ private:
 	VRInputValueHandle_t activeOriginFromSubaction(Action* action, const char* subactionPath);
 
 	/**
+	 * Look up the active origin for a subaction path and check that it is a real bound source on that
+	 * hand, rather than the bare subaction path activeOriginFromSubaction falls back to.
+	 */
+	bool boundOriginFromSubaction(Action* action, const char* subactionPath, VRInputValueHandle_t* activeOrigin);
+
+	/**
 	 * Get the state for a digital action, which could be bound to a DPad action.
 	 */
 	XrResult getBooleanOrDpadData(const InteractionProfile* profile, Action& action, const XrActionStateGetInfo* getInfo, XrActionStateBoolean* state);

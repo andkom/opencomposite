@@ -1613,12 +1613,8 @@ EVRInputError BaseInput::GetDigitalActionData(VRActionHandle_t action, InputDigi
 		// subaction path, i.e. an invented origin like /user/hand/left. Do not expose that as an active
 		// action: Half-Life: Alyx queries ShowInventory (bound to the right hand only) for both hands and
 		// ignores the action when the unbound hand also reports it active.
-		const char* subactionName = allSubactionPathNames[i].c_str();
-		VRInputValueHandle_t activeOrigin = activeOriginFromSubaction(act, subactionName);
-		const InputValueHandle* origin = cast_IVH(activeOrigin);
-		const size_t subactionNameLength = strlen(subactionName);
-		const bool hasBoundSource = origin && origin->path.size() > subactionNameLength
-		    && origin->path.compare(0, subactionNameLength, subactionName) == 0 && origin->path[subactionNameLength] == '/';
+		VRInputValueHandle_t activeOrigin;
+		const bool hasBoundSource = boundOriginFromSubaction(act, allSubactionPathNames[i].c_str(), &activeOrigin);
 
 		// D-pad, double-click and forced inputs are synthesized from other actions for the active
 		// interaction profile, so they do not necessarily appear in this action's bound sources.
@@ -1686,6 +1682,14 @@ EVRInputError BaseInput::GetAnalogActionData(VRActionHandle_t action, InputAnalo
 		if (!checkRestrictToDevice(ulRestrictToDevice, subactionPath))
 			continue;
 
+		// As for digital actions: skip hands where this action has no bound source. Some runtimes (e.g. MoltenVR)
+		// report the action as active on every subaction path, so without this an action bound to one thumbstick
+		// is also reported on the other hand with an invented origin like /user/hand/right. Half-Life: Alyx then
+		// draws the teleport arc from the wrong controller.
+		VRInputValueHandle_t activeOrigin;
+		if (!boundOriginFromSubaction(act, allSubactionPathNames[i].c_str(), &activeOrigin))
+			continue;
+
 		getInfo.subactionPath = subactionPath;
 
 		auto profile = handInteractionProfiles[i];
@@ -1722,7 +1726,7 @@ EVRInputError BaseInput::GetAnalogActionData(VRActionHandle_t action, InputAnalo
 			pActionData->y = 0;
 			pActionData->z = 0;
 			pActionData->bActive = state.isActive;
-			pActionData->activeOrigin = activeOriginFromSubaction(act, allSubactionPathNames[i].c_str());
+			pActionData->activeOrigin = activeOrigin;
 
 			if (syncSerial > act->previousSerial) {
 				act->deltaState.x = state.currentState - act->previousState.x;
@@ -1777,7 +1781,7 @@ EVRInputError BaseInput::GetAnalogActionData(VRActionHandle_t action, InputAnalo
 			pActionData->y = normalizedState.y;
 			pActionData->z = 0;
 			pActionData->bActive = state.isActive;
-			pActionData->activeOrigin = activeOriginFromSubaction(act, allSubactionPathNames[i].c_str());
+			pActionData->activeOrigin = activeOrigin;
 
 			if (syncSerial > act->previousSerial) {
 				act->deltaState.x = state.currentState.x - act->previousState.x;
@@ -2665,6 +2669,15 @@ VRInputValueHandle_t BaseInput::activeOriginFromSubaction(Action* action, const 
 	VRInputValueHandle_t handle;
 	OOVR_FALSE_ABORT(GetInputSourceHandle(subactionPath, &handle) == vr::VRInputError_None);
 	return handle;
+}
+
+bool BaseInput::boundOriginFromSubaction(Action* action, const char* subactionPath, VRInputValueHandle_t* activeOrigin)
+{
+	*activeOrigin = activeOriginFromSubaction(action, subactionPath);
+	const InputValueHandle* origin = cast_IVH(*activeOrigin);
+	const size_t subactionPathLength = strlen(subactionPath);
+	return origin && origin->path.size() > subactionPathLength
+	    && origin->path.compare(0, subactionPathLength, subactionPath) == 0 && origin->path[subactionPathLength] == '/';
 }
 
 bool BaseInput::GetLegacyControllerState(vr::TrackedDeviceIndex_t controllerDeviceIndex, vr::VRControllerState_t* state)
