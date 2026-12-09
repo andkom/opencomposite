@@ -1136,6 +1136,7 @@ void BaseInput::LoadDpadAction(const InteractionProfile& profile, const std::str
 	}
 
 	// add dpad parent to action
+	dpad_info.subactionPath = subactionPathForBinding(importBasePath);
 	action->perProfileData[&profile].dpadBindings.push_back({ parentName, dpad_info });
 }
 
@@ -1151,6 +1152,7 @@ void BaseInput::LoadDClickAction(const InteractionProfile& profile, const std::s
 	DClickBindingInfo dclickInfo;
 	dclickInfo.first_click_time = 0;
 	dclickInfo.last_state = false;
+	dclickInfo.subactionPath = subactionPathForBinding(importBasePath);
 
 	// create the source click action
 	XrActionCreateInfo info{ XR_TYPE_ACTION_CREATE_INFO };
@@ -1438,6 +1440,11 @@ XrResult BaseInput::getBooleanOrDpadData(const InteractionProfile* profile, Acti
 	// double clicks: check time between clicks and emulate openvr 'double' inputs
 	if (!perProfileData.dclickBindings.empty())
 		for (auto& dclick_info : action.perProfileData[profile].dclickBindings) {
+			// The click action is created for both hands, but it is only bound on one of them. Some runtimes
+			// (e.g. MoltenVR) still report it active on the other hand, so don't read it for the wrong hand.
+			if (!syntheticBindingMatchesSubaction(dclick_info.subactionPath, getInfo->subactionPath))
+				continue;
+
 			XrActionStateBoolean click_state = { XR_TYPE_ACTION_STATE_BOOLEAN };
 
 			// read state of the source click binding
@@ -1488,6 +1495,12 @@ XrResult BaseInput::getBooleanOrDpadData(const InteractionProfile* profile, Acti
 	// dpad bindings: need to read parent state(s) and fill in state ourselves
 	if (!perProfileData.dpadBindings.empty())
 		for (auto& [parent_name, dpad_info] : action.perProfileData[profile].dpadBindings) {
+			// The dpad parent action is created for both hands, but it is only bound on one of them. Some runtimes
+			// (e.g. MoltenVR) still report it active on the other hand, which made Half-Life: Alyx see the left
+			// stick teleport action on the right hand and draw the teleport arc from the right controller.
+			if (!syntheticBindingMatchesSubaction(dpad_info.subactionPath, getInfo->subactionPath))
+				continue;
+
 			// read state of parent
 			XrActionStateVector2f parent_state = { XR_TYPE_ACTION_STATE_VECTOR2F };
 			auto iter = DpadBindingInfo::parents.find(parent_name);
@@ -1613,17 +1626,16 @@ EVRInputError BaseInput::GetDigitalActionData(VRActionHandle_t action, InputDigi
 		// subaction path, i.e. an invented origin like /user/hand/left. Do not expose that as an active
 		// action: Half-Life: Alyx queries ShowInventory (bound to the right hand only) for both hands and
 		// ignores the action when the unbound hand also reports it active.
-		const char* subactionName = allSubactionPathNames[i].c_str();
-		VRInputValueHandle_t activeOrigin = activeOriginFromSubaction(act, subactionName);
-		const InputValueHandle* origin = cast_IVH(activeOrigin);
-		const size_t subactionNameLength = strlen(subactionName);
-		const bool hasBoundSource = origin && origin->path.size() > subactionNameLength
-		    && origin->path.compare(0, subactionNameLength, subactionName) == 0 && origin->path[subactionNameLength] == '/';
+		VRInputValueHandle_t activeOrigin;
+		const bool hasBoundSource = boundOriginFromSubaction(act, allSubactionPathNames[i].c_str(), &activeOrigin);
 
 		// D-pad, double-click and forced inputs are synthesized from other actions for the active
 		// interaction profile, so they do not necessarily appear in this action's bound sources.
 		const auto& perProfileData = act->perProfileData.contains(handInteractionProfiles[i]) ? act->perProfileData[handInteractionProfiles[i]] : Action::defaultActionData;
-		const bool syntheticBinding = !perProfileData.dpadBindings.empty() || !perProfileData.dclickBindings.empty()
+		const bool syntheticBinding = std::any_of(perProfileData.dpadBindings.begin(), perProfileData.dpadBindings.end(),
+		                                  [&](const auto& binding) { return syntheticBindingMatchesSubaction(binding.second.subactionPath, subactionPath); })
+		    || std::any_of(perProfileData.dclickBindings.begin(), perProfileData.dclickBindings.end(),
+		        [&](const DClickBindingInfo& binding) { return syntheticBindingMatchesSubaction(binding.subactionPath, subactionPath); })
 		    || std::find(perProfileData.forcedSubactionPaths.begin(), perProfileData.forcedSubactionPaths.end(), subactionPath) != perProfileData.forcedSubactionPaths.end();
 
 		if (act->xr != XR_NULL_HANDLE && !hasBoundSource && !syntheticBinding)
@@ -1686,6 +1698,14 @@ EVRInputError BaseInput::GetAnalogActionData(VRActionHandle_t action, InputAnalo
 		if (!checkRestrictToDevice(ulRestrictToDevice, subactionPath))
 			continue;
 
+		// As for digital actions: skip hands where this action has no bound source. Some runtimes (e.g. MoltenVR)
+		// report the action as active on every subaction path, so without this an action bound to one thumbstick
+		// is also reported on the other hand with an invented origin like /user/hand/right. Half-Life: Alyx then
+		// draws the teleport arc from the wrong controller.
+		VRInputValueHandle_t activeOrigin;
+		if (!boundOriginFromSubaction(act, allSubactionPathNames[i].c_str(), &activeOrigin))
+			continue;
+
 		getInfo.subactionPath = subactionPath;
 
 		auto profile = handInteractionProfiles[i];
@@ -1722,7 +1742,7 @@ EVRInputError BaseInput::GetAnalogActionData(VRActionHandle_t action, InputAnalo
 			pActionData->y = 0;
 			pActionData->z = 0;
 			pActionData->bActive = state.isActive;
-			pActionData->activeOrigin = activeOriginFromSubaction(act, allSubactionPathNames[i].c_str());
+			pActionData->activeOrigin = activeOrigin;
 
 			if (syncSerial > act->previousSerial) {
 				act->deltaState.x = state.currentState - act->previousState.x;
@@ -1777,7 +1797,7 @@ EVRInputError BaseInput::GetAnalogActionData(VRActionHandle_t action, InputAnalo
 			pActionData->y = normalizedState.y;
 			pActionData->z = 0;
 			pActionData->bActive = state.isActive;
-			pActionData->activeOrigin = activeOriginFromSubaction(act, allSubactionPathNames[i].c_str());
+			pActionData->activeOrigin = activeOrigin;
 
 			if (syncSerial > act->previousSerial) {
 				act->deltaState.x = state.currentState.x - act->previousState.x;
@@ -2665,6 +2685,30 @@ VRInputValueHandle_t BaseInput::activeOriginFromSubaction(Action* action, const 
 	VRInputValueHandle_t handle;
 	OOVR_FALSE_ABORT(GetInputSourceHandle(subactionPath, &handle) == vr::VRInputError_None);
 	return handle;
+}
+
+bool BaseInput::boundOriginFromSubaction(Action* action, const char* subactionPath, VRInputValueHandle_t* activeOrigin)
+{
+	*activeOrigin = activeOriginFromSubaction(action, subactionPath);
+	const InputValueHandle* origin = cast_IVH(*activeOrigin);
+	const size_t subactionPathLength = strlen(subactionPath);
+	return origin && origin->path.size() > subactionPathLength
+	    && origin->path.compare(0, subactionPathLength, subactionPath) == 0 && origin->path[subactionPathLength] == '/';
+}
+
+XrPath BaseInput::subactionPathForBinding(const std::string& importBasePath) const
+{
+	for (size_t i = 0; i < allSubactionPathNames.size(); i++) {
+		const std::string& name = allSubactionPathNames[i];
+		if (importBasePath.size() > name.size() && importBasePath.starts_with(name) && importBasePath[name.size()] == '/')
+			return allSubactionPaths[i];
+	}
+	return XR_NULL_PATH;
+}
+
+bool BaseInput::syntheticBindingMatchesSubaction(XrPath bindingSubactionPath, XrPath subactionPath)
+{
+	return bindingSubactionPath == XR_NULL_PATH || subactionPath == XR_NULL_PATH || bindingSubactionPath == subactionPath;
 }
 
 bool BaseInput::GetLegacyControllerState(vr::TrackedDeviceIndex_t controllerDeviceIndex, vr::VRControllerState_t* state)
